@@ -1,177 +1,277 @@
-import { useState, useRef } from 'react'
-import { ScanText, Upload, Download, Loader2 } from 'lucide-react'
-import * as pdfjsLib from 'pdfjs-dist'
-import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
+import { useState } from 'react'
+import { ScanText, Download } from 'lucide-react'
 import { createWorker } from 'tesseract.js'
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib'
+import ToolShell from '../../components/layout/ToolShell'
+import FileDropzone from '../../components/ui/FileDropzone'
+import { Alert, Spinner, SectionLabel, OptionRow } from '../../components/ui/index'
+import { checkFileSize, formatBytes } from '../../lib/fileGuard'
+import { downloadBlob, downloadText, getPdfjs, renderPdfPageToCanvas } from '../../lib/pdfCore'
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker
+const LANGS = [
+  { code: 'eng', label: 'English' },
+  { code: 'hin', label: 'Hindi (हिन्दी)' },
+  { code: 'eng+hin', label: 'English + Hindi' },
+  { code: 'spa', label: 'Spanish' },
+  { code: 'fra', label: 'French' },
+  { code: 'deu', label: 'German' },
+]
+
+function sanitizeWinAnsi(s: string) {
+  return s.replace(/[^\x20-\x7E]/g, ' ')
+}
 
 export default function OcrPdf() {
-  const [file, setFile] = useState<File | null>(null)
-  const [status, setStatus] = useState<'idle' | 'processing' | 'done' | 'error'>('idle')
-  const [errorMsg, setErrorMsg] = useState('')
+  const [files, setFiles] = useState<File[]>([])
+  const [lang, setLang] = useState('eng')
+  const [makeSearchablePdf, setMakeSearchablePdf] = useState(true)
+  const [loading, setLoading] = useState(false)
   const [progress, setProgress] = useState({ page: 0, total: 0 })
+  const [error, setError] = useState('')
   const [extractedText, setExtractedText] = useState('')
-  const inputRef = useRef<HTMLInputElement>(null)
+  const [searchableBlob, setSearchableBlob] = useState<Blob | null>(null)
 
-  const reset = () => {
-    setFile(null)
-    setStatus('idle')
-    setExtractedText('')
-    setErrorMsg('')
-    setProgress({ page: 0, total: 0 })
-  }
-
-  const handleFile = (f: File | null) => {
-    if (!f) return
-    if (f.type !== 'application/pdf' && !f.name.toLowerCase().endsWith('.pdf')) {
-      setErrorMsg('Please upload a valid PDF file.')
-      setStatus('error')
-      return
+  const handleFiles = (incoming: File[]) => {
+    for (const f of incoming) {
+      const err = checkFileSize(f)
+      if (err) { setError(err); return }
     }
-    setFile(f)
-    setStatus('idle')
+    setFiles(incoming)
     setExtractedText('')
-    setErrorMsg('')
+    setSearchableBlob(null)
+    setError('')
   }
 
   const runOcr = async () => {
-    if (!file) return
-    setStatus('processing')
-    setErrorMsg('')
-    setExtractedText('')
+    if (files.length === 0) return
+    setLoading(true); setError(''); setExtractedText(''); setSearchableBlob(null)
     try {
-      const arrayBuffer = await file.arrayBuffer()
-      const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise
-      setProgress({ page: 0, total: pdf.numPages })
-
-      const worker = await createWorker('eng')
+      const first = files[0]
+      const isPdf = first.type === 'application/pdf' || first.name.toLowerCase().endsWith('.pdf')
+      const worker = await createWorker(lang)
       let fullText = ''
 
-      for (let i = 1; i <= pdf.numPages; i++) {
-        const page = await pdf.getPage(i)
-        const viewport = page.getViewport({ scale: 2 })
-        const canvas = document.createElement('canvas')
-        canvas.width = viewport.width
-        canvas.height = viewport.height
-        const ctx = canvas.getContext('2d')!
-        await page.render({ canvasContext: ctx, viewport, canvas }).promise
+      const outPdf = makeSearchablePdf ? await PDFDocument.create() : null
+      const font = outPdf ? await outPdf.embedFont(StandardFonts.Helvetica) : null
 
-        const { data } = await worker.recognize(canvas)
-        fullText += `--- Page ${i} ---\n${data.text.trim()}\n\n`
-        setProgress({ page: i, total: pdf.numPages })
+      if (isPdf) {
+        const bytes = new Uint8Array(await first.arrayBuffer())
+        const pdfjs = await getPdfjs()
+        const pdf = await pdfjs.getDocument({ data: bytes.slice(0) }).promise
+        const srcDoc = outPdf ? await PDFDocument.load(bytes.slice(0)) : null
+        setProgress({ page: 0, total: pdf.numPages })
+
+        for (let i = 1; i <= pdf.numPages; i++) {
+          const canvas = await renderPdfPageToCanvas(pdf, i, 2)
+          const { data } = await worker.recognize(canvas, {}, { text: true, blocks: true })
+          fullText += `--- Page ${i} ---\n${data.text.trim()}\n\n`
+
+          if (outPdf && srcDoc && font) {
+            const [copied] = await outPdf.copyPages(srcDoc, [i - 1])
+            outPdf.addPage(copied)
+            const { width: pw, height: ph } = copied.getSize()
+            const sx = pw / canvas.width
+            const sy = ph / canvas.height
+            const blocks = (data as any).blocks ?? []
+            for (const block of blocks) {
+              for (const para of block.paragraphs ?? []) {
+                for (const line of para.lines ?? []) {
+                  for (const word of line.words ?? []) {
+                    const txt = sanitizeWinAnsi(word.text || '').trim()
+                    if (!txt) continue
+                    const x = word.bbox.x0 * sx
+                    const h = Math.max(6, (word.bbox.y1 - word.bbox.y0) * sy)
+                    const y = ph - word.bbox.y1 * sy
+                    copied.drawText(txt, {
+                      x,
+                      y,
+                      size: Math.min(36, Math.max(6, h * 0.85)),
+                      font,
+                      color: rgb(0, 0, 0),
+                      opacity: 0,
+                    })
+                  }
+                }
+              }
+            }
+          }
+
+          setProgress({ page: i, total: pdf.numPages })
+        }
+      } else {
+        // Image(s) -> OCR + Searchable PDF
+        setProgress({ page: 0, total: files.length })
+        for (let i = 0; i < files.length; i++) {
+          const f = files[i]
+          const img = await new Promise<HTMLImageElement>((res, rej) => {
+            const el = new Image()
+            el.onload = () => res(el)
+            el.onerror = rej
+            el.src = URL.createObjectURL(f)
+          })
+          const canvas = document.createElement('canvas')
+          canvas.width = img.naturalWidth
+          canvas.height = img.naturalHeight
+          const ctx = canvas.getContext('2d')!
+          ctx.drawImage(img, 0, 0)
+          const { data } = await worker.recognize(canvas, {}, { text: true, blocks: true })
+          fullText += `--- Image ${i + 1}: ${f.name} ---\n${data.text.trim()}\n\n`
+
+          if (outPdf && font) {
+            const jpgData = canvas.toDataURL('image/jpeg', 0.92)
+            const jpgBytes = Uint8Array.from(atob(jpgData.split(',')[1]), c => c.charCodeAt(0))
+            const emb = await outPdf.embedJpg(jpgBytes)
+            const page = outPdf.addPage([canvas.width, canvas.height])
+            page.drawImage(emb, { x: 0, y: 0, width: canvas.width, height: canvas.height })
+            const blocks = (data as any).blocks ?? []
+            for (const block of blocks) {
+              for (const para of block.paragraphs ?? []) {
+                for (const line of para.lines ?? []) {
+                  for (const word of line.words ?? []) {
+                    const txt = sanitizeWinAnsi(word.text || '').trim()
+                    if (!txt) continue
+                    const x = word.bbox.x0
+                    const h = Math.max(8, word.bbox.y1 - word.bbox.y0)
+                    const y = canvas.height - word.bbox.y1
+                    page.drawText(txt, {
+                      x,
+                      y,
+                      size: Math.min(48, Math.max(8, h * 0.85)),
+                      font,
+                      color: rgb(0, 0, 0),
+                      opacity: 0,
+                    })
+                  }
+                }
+              }
+            }
+          }
+
+          setProgress({ page: i + 1, total: files.length })
+        }
       }
 
       await worker.terminate()
       setExtractedText(fullText.trim())
-      setStatus('done')
-    } catch (err) {
-      console.error(err)
-      setErrorMsg('OCR failed. Try a smaller PDF or fewer pages.')
-      setStatus('error')
+
+      if (outPdf) {
+        const pdfBytes = await outPdf.save()
+        setSearchableBlob(new Blob([pdfBytes as any], { type: 'application/pdf' }))
+      }
+    } catch (e) {
+      setError(`OCR failed: ${String(e).slice(0, 140)}`)
+    } finally {
+      setLoading(false)
     }
   }
 
-  const download = () => {
-    if (!extractedText || !file) return
-    const blob = new Blob([extractedText], { type: 'text/plain' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = file.name.replace(/\.pdf$/i, '') + '-ocr.txt'
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    URL.revokeObjectURL(url)
-  }
+  const options = (
+    <div className="flex flex-col gap-3">
+      <SectionLabel>Language</SectionLabel>
+      <OptionRow label="OCR Recognition Language">
+        <select
+          value={lang}
+          onChange={e => setLang(e.target.value)}
+          className="w-full px-3 py-2 rounded-lg text-xs outline-none"
+          style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', color: 'var(--text)' }}
+        >
+          {LANGS.map(l => <option key={l.code} value={l.code}>{l.label}</option>)}
+        </select>
+      </OptionRow>
+      <label className="flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--text-2)' }}>
+        <input
+          type="checkbox"
+          checked={makeSearchablePdf}
+          onChange={e => setMakeSearchablePdf(e.target.checked)}
+          style={{ accentColor: 'var(--accent)' }}
+        />
+        Also build Searchable PDF (invisible text layer)
+      </label>
+    </div>
+  )
 
   return (
-    <main className="min-h-screen pt-28 pb-20 px-5 md:px-8" style={{ background: 'var(--bg)' }}>
-      <div className="max-w-2xl mx-auto">
-        <div className="text-center mb-10 animate-fade-up">
-          <div className="w-14 h-14 rounded-2xl flex items-center justify-center mx-auto mb-4" style={{ background: 'rgba(139,92,246,0.1)' }}>
-            <ScanText size={24} style={{ color: '#8B5CF6' }} />
-          </div>
-          <h1 className="text-3xl md:text-4xl font-800 tracking-tight" style={{ fontFamily: 'Dosis, sans-serif', fontWeight: 800, color: 'var(--text)' }}>
-            OCR PDF
-          </h1>
-          <p className="mt-3 text-sm" style={{ color: 'var(--text-2)' }}>
-            Extract text from scanned or image-based PDFs, right in your browser.
-          </p>
-        </div>
-
-        <div className="card-glass rounded-2xl p-6 animate-fade-up-delay">
-          {!file && (
-            <div
-              onClick={() => inputRef.current?.click()}
-              onDragOver={e => e.preventDefault()}
-              onDrop={e => { e.preventDefault(); handleFile(e.dataTransfer.files?.[0] ?? null) }}
-              className="flex flex-col items-center justify-center gap-3 rounded-xl py-14 cursor-pointer"
-              style={{ border: '2px dashed var(--border)' }}
-            >
-              <Upload size={28} style={{ color: 'var(--text-3)' }} />
-              <p className="text-sm" style={{ color: 'var(--text-2)', fontFamily: 'Dosis, sans-serif' }}>Click or drag a PDF file here</p>
-              <input ref={inputRef} type="file" accept=".pdf,application/pdf" className="hidden" onChange={e => handleFile(e.target.files?.[0] ?? null)} />
-            </div>
-          )}
-
-          {file && (
-            <div className="flex flex-col gap-5">
-              <div className="flex items-center justify-between rounded-xl p-4" style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
-                <div className="flex items-center gap-3 min-w-0">
-                  <ScanText size={18} style={{ color: '#8B5CF6' }} />
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium truncate" style={{ color: 'var(--text)' }}>{file.name}</p>
-                    <p className="text-xs" style={{ color: 'var(--text-3)' }}>{(file.size / 1024).toFixed(1)} KB</p>
-                  </div>
-                </div>
-                <button onClick={reset} className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>Remove</button>
+    <ToolShell
+      title="OCR PDF & Searchable PDF"
+      subtitle="Extract text from scanned PDFs or images, or generate a Searchable PDF"
+      slug="ocr-pdf"
+      options={options}
+    >
+      <div className="flex flex-col gap-4 max-w-2xl">
+        {files.length === 0 ? (
+          <FileDropzone
+            accept=".pdf,application/pdf,image/*"
+            multiple
+            onFiles={handleFiles}
+            label="Drop a scanned PDF or page images"
+            sublabel="Supports PDF, JPG, PNG, WEBP · Runs offline via Tesseract.js"
+          />
+        ) : (
+          <div className="flex flex-col gap-4">
+            <div className="card-glass rounded-xl p-4 flex items-center gap-3">
+              <div className="w-10 h-10 rounded-lg flex items-center justify-center text-xs font-bold shrink-0"
+                style={{ background: 'rgba(139,92,246,0.12)', color: '#8B5CF6' }}>OCR</div>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-medium truncate" style={{ color: 'var(--text)', fontFamily: 'Dosis, sans-serif' }}>
+                  {files.length === 1 ? files[0].name : `${files.length} image files`}
+                </p>
+                <p className="text-xs font-mono mt-0.5" style={{ color: 'var(--text-3)' }}>
+                  {formatBytes(files.reduce((s, f) => s + f.size, 0))}
+                </p>
               </div>
+              <button onClick={() => { setFiles([]); setExtractedText(''); setSearchableBlob(null) }} className="btn-ghost px-3 py-1.5 text-xs">Change</button>
+            </div>
 
-              {status === 'idle' && (
-                <button onClick={runOcr} className="w-full py-3 rounded-xl text-sm font-semibold transition-all" style={{ background: '#8B5CF6', color: '#fff', fontFamily: 'Dosis, sans-serif' }}>
-                  Run OCR
+            {loading && (
+              <div className="card-glass rounded-xl p-4 flex flex-col gap-2">
+                <div className="flex items-center gap-3">
+                  <Spinner />
+                  <span className="text-sm" style={{ color: 'var(--text-2)' }}>
+                    Recognizing page {progress.page} of {progress.total}...
+                  </span>
+                </div>
+                <div className="progress-track">
+                  <div className="progress-fill" style={{ width: `${progress.total ? (progress.page / progress.total) * 100 : 0}%` }} />
+                </div>
+              </div>
+            )}
+
+            {extractedText && !loading && (
+              <textarea
+                readOnly
+                value={extractedText}
+                rows={10}
+                className="w-full rounded-xl p-3 text-xs font-mono outline-none resize-y"
+                style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', color: 'var(--text)' }}
+              />
+            )}
+
+            {error && <Alert type="error" message={error} onClose={() => setError('')} />}
+
+            <div className="flex gap-3 flex-wrap">
+              <button onClick={runOcr} disabled={loading} className="btn-primary flex items-center gap-2 px-5 py-2.5 text-sm">
+                {loading ? <><Spinner /> Running OCR...</> : <><ScanText size={15} /> Run OCR</>}
+              </button>
+              {extractedText && !loading && (
+                <button
+                  onClick={() => downloadText(extractedText, `${files[0].name.replace(/\.[^.]+$/, '')}_ocr.txt`)}
+                  className="btn-ghost flex items-center gap-2 px-4 py-2.5 text-sm"
+                >
+                  <Download size={15} /> Download .txt
                 </button>
               )}
-
-              {status === 'processing' && (
-                <div className="flex flex-col items-center gap-2 py-3">
-                  <div className="flex items-center gap-2 text-sm" style={{ color: 'var(--text-2)' }}>
-                    <Loader2 size={16} className="animate-spin" />
-                    Reading page {progress.page} of {progress.total}...
-                  </div>
-                  <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--bg-card)' }}>
-                    <div
-                      className="h-full rounded-full transition-all"
-                      style={{ width: `${progress.total ? (progress.page / progress.total) * 100 : 0}%`, background: '#8B5CF6' }}
-                    />
-                  </div>
-                </div>
+              {searchableBlob && !loading && (
+                <button
+                  onClick={() => downloadBlob(searchableBlob, `${files[0].name.replace(/\.[^.]+$/, '')}_searchable.pdf`)}
+                  className="btn-ghost flex items-center gap-2 px-4 py-2.5 text-sm"
+                >
+                  <Download size={15} /> Download Searchable PDF
+                </button>
               )}
-
-              {status === 'done' && (
-                <div className="flex flex-col gap-3">
-                  <textarea
-                    readOnly
-                    value={extractedText}
-                    className="w-full h-48 rounded-lg p-3 text-xs resize-none outline-none"
-                    style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', color: 'var(--text-2)', fontFamily: 'monospace' }}
-                  />
-                  <button onClick={download} className="w-full py-3 rounded-xl text-sm font-semibold flex items-center justify-center gap-2" style={{ background: '#10B981', color: '#0A0F1C', fontFamily: 'Dosis, sans-serif' }}>
-                    <Download size={16} /> Download .txt
-                  </button>
-                </div>
-              )}
-
-              {status === 'error' && <p className="text-xs text-center" style={{ color: '#EF4444' }}>{errorMsg}</p>}
             </div>
-          )}
-        </div>
-
-        <p className="text-xs text-center mt-6" style={{ color: 'var(--text-3)' }}>
-          Runs fully offline using Tesseract.js. Larger PDFs take longer — everything stays in your browser.
-        </p>
+          </div>
+        )}
       </div>
-    </main>
+    </ToolShell>
   )
 }

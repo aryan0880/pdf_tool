@@ -1,16 +1,36 @@
-import { AlertCircle, CheckCircle, X, FileEdit, FileArchive, FilePlus2, Images, Image, Wand2, QrCode, FileText } from 'lucide-react'
+import {
+  AlertCircle, CheckCircle, X, FileEdit, FileArchive, FilePlus2, Images, Image,
+  Wand2, QrCode, FileText, Scissors, Layers, Stamp, ShieldCheck, Search, PenTool,
+  Receipt, BarChart3, Calculator, Code2, Mic, CheckSquare, Calendar, Lock, FileSpreadsheet,
+  Sliders, Sparkles
+} from 'lucide-react'
 
 function getIcon(label: string, size: number): React.ReactNode {
   const k = label.toLowerCase()
-  if (k.includes('compress'))                     return <FileArchive size={size} />
+  if (k.includes('compress') || k.includes('zip') || k.includes('files')) return <FileArchive size={size} />
   if (k.includes('edit') || k.includes('editor')) return <FileEdit size={size} />
-  if (k.includes('merge'))                        return <FilePlus2 size={size} />
-  if (k.includes('split') || k.includes('images') || k.includes('img-to') || k === 'image to pdf') return <Images size={size} />
-  if (k.includes('image to pdf') || k === 'image to pdf') return <Image size={size} />
+  if (k.includes('merge') || k.includes('insert') || k.includes('mail merge')) return <FilePlus2 size={size} />
+  if (k.includes('split') || k.includes('cut') || k.includes('crop')) return <Scissors size={size} />
+  if (k.includes('organize') || k.includes('reorder') || k.includes('delete') || k.includes('extract') || k.includes('duplicate') || k.includes('reverse')) return <Layers size={size} />
+  if (k.includes('stamp') || k.includes('watermark') || k.includes('bates') || k.includes('number') || k.includes('header')) return <Stamp size={size} />
+  if (k.includes('protect') || k.includes('unlock') || k.includes('redact') || k.includes('sanitize') || k.includes('privacy')) return <Lock size={size} />
+  if (k.includes('inspect') || k.includes('info') || k.includes('compare') || k.includes('repair')) return <Search size={size} />
+  if (k.includes('validator') || k.includes('check')) return <CheckSquare size={size} />
+  if (k.includes('sign') || k.includes('handwriting')) return <PenTool size={size} />
+  if (k.includes('invoice') || k.includes('receipt') || k.includes('payslip') || k.includes('rent')) return <Receipt size={size} />
+  if (k.includes('chart')) return <BarChart3 size={size} />
+  if (k.includes('excel') || k.includes('spreadsheet') || k.includes('csv')) return <FileSpreadsheet size={size} />
+  if (k.includes('calc')) return <Calculator size={size} />
+  if (k.includes('dev') || k.includes('json')) return <Code2 size={size} />
+  if (k.includes('audio') || k.includes('video') || k.includes('recorder') || k.includes('media')) return <Mic size={size} />
+  if (k.includes('printable') || k.includes('calendar') || k.includes('planner')) return <Calendar size={size} />
+  if (k.includes('qr') || k.includes('barcode')) return <QrCode size={size} />
   if (k.includes('bg') || k.includes('background') || k.includes('remove')) return <Wand2 size={size} />
-  if (k.includes('qr'))                           return <QrCode size={size} />
-  if (k.includes('resume'))                       return <FileText size={size} />
-  if (k.includes('image'))                        return <Image size={size} />
+  if (k.includes('filter') || k.includes('effect') || k.includes('pro') || k.includes('dark mode')) return <Sparkles size={size} />
+  if (k.includes('layout') || k.includes('imposition') || k.includes('booklet') || k.includes('n-up') || k.includes('margin') || k.includes('geometry')) return <Sliders size={size} />
+  if (k.includes('images') || k.includes('collage') || k.includes('exam') || k.includes('passport') || k.includes('id card')) return <Images size={size} />
+  if (k.includes('image') || k.includes('photo')) return <Image size={size} />
+  if (k.includes('security') || k.includes('form')) return <ShieldCheck size={size} />
   return <FileText size={size} />
 }
 

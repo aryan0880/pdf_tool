@@ -2,17 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowLeft, SlidersHorizontal, X } from 'lucide-react'
 import { ToolIcon } from '../ui/index'
-
-const tools = [
-  { slug: 'compress',   label: 'Compress PDF',     color: '#3B82F6', bg: 'rgba(59,130,246,0.12)' },
-  { slug: 'pdf-editor', label: 'PDF Editor',        color: '#FBBF24', bg: 'rgba(251,191,36,0.12)' },
-  { slug: 'merge',      label: 'Merge PDF',         color: '#10B981', bg: 'rgba(16,185,129,0.12)' },
-  { slug: 'split',      label: 'PDF to Images',     color: '#F97316', bg: 'rgba(249,115,22,0.12)' },
-  { slug: 'img-to-pdf', label: 'Image to PDF',      color: '#8B5CF6', bg: 'rgba(139,92,246,0.12)' },
-  { slug: 'bg-remove',  label: 'Remove Background', color: '#EC4899', bg: 'rgba(236,72,153,0.12)' },
-  { slug: 'qr',         label: 'QR Tools',          color: '#14B8A6', bg: 'rgba(20,184,166,0.12)' },
-  { slug: 'resume',     label: 'Resume Builder',    color: '#F59E0B', bg: 'rgba(245,158,11,0.12)' },
-]
+import { ALL_TOOLS } from '../../lib/toolRegistry'
 
 interface Props {
   title: string
@@ -23,7 +13,10 @@ interface Props {
 }
 
 export default function ToolShell({ title, subtitle, slug, options, children }: Props) {
-  const current = tools.find(t => t.slug === slug)
+  const current = ALL_TOOLS.find(t => t.href === `/tools/${slug}` || t.id === slug) ?? {
+    color: '#F59E0B',
+    bg: 'rgba(245,158,11,0.12)',
+  }
   const [optionsOpen, setOptionsOpen] = useState(false)
 
   return (
